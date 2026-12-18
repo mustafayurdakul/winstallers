@@ -18,8 +18,9 @@
     param([string[]]$Apps, [string]$Dest = "$env:USERPROFILE\Downloads")
 
     $ErrorActionPreference = 'Stop'
-    $ProgressPreference = 'SilentlyContinue'  # PS 5.1 progress bar slows downloads a lot
+    $ProgressPreference = 'SilentlyContinue'  # PS 5.1 progress bar slows downloads a lot; Save-Download draws its own
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    Add-Type -AssemblyName System.Net.Http  # not loaded by default in Windows PowerShell 5.1
 
     #region Console UI (same look as Win11Cleanup)
 
@@ -37,6 +38,8 @@
         Up      = [string][char]0x2191
         Down    = [string][char]0x2193
         Pointer = [string][char]0x25BA
+        Full    = [string][char]0x2588
+        Shade   = [string][char]0x2591
     }
     $TagColor = @{ eol = 'DarkYellow' }
 
@@ -339,9 +342,61 @@
         Write-Host ($g.BL + $g.H * $inner + $g.BR) -ForegroundColor DarkCyan
     }
 
+    function Write-DownloadProgress([long]$Done, $Total, [TimeSpan]$Elapsed) {
+        # One line, redrawn in place: [ 42%] ########------------ 120.50 MB / 287.30 MB  12.30 MB/s
+        $speed = (Format-Size ($Done / [math]::Max(0.001, $Elapsed.TotalSeconds))) + '/s'
+        Write-Host "`r   " -NoNewline
+        if ($Total) {
+            $fill = [int][math]::Floor($Done * 20 / $Total)
+            Write-Host ('[{0,3}%]' -f [int][math]::Floor($Done * 100 / $Total)) -NoNewline -ForegroundColor Cyan
+            Write-Host (' ' + $Glyph.Full * $fill) -NoNewline -ForegroundColor Cyan
+            Write-Host ($Glyph.Shade * (20 - $fill)) -NoNewline -ForegroundColor DarkGray
+            $text = ' {0} / {1}  {2}' -f (Format-Size $Done), (Format-Size $Total), $speed
+        }
+        else {
+            Write-Host '[....]' -NoNewline -ForegroundColor Cyan
+            $text = ' {0}  {1}' -f (Format-Size $Done), $speed
+        }
+        Write-Host $text.PadRight(40) -NoNewline -ForegroundColor Gray
+    }
+
     #endregion Console UI
 
     #region Download sources
+
+    # Streams $Url to $Path; on a real console it shows a progress line while it runs.
+    function Save-Download([string]$Url, [string]$Path) {
+        $client = New-Object Net.Http.HttpClient
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan  # like Invoke-WebRequest; large files take minutes
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 (Windows NT 10.0; Win64; x64) winstallers')
+        try {
+            $response = $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
+            [void]$response.EnsureSuccessStatusCode()
+            $total = $response.Content.Headers.ContentLength
+            $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+            $out = [IO.File]::Create($Path)
+            try {
+                $buffer = New-Object byte[] 262144
+                $done = [long]0
+                $timer = [Diagnostics.Stopwatch]::StartNew()
+                $nextDraw = 0
+                while (($read = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
+                    $out.Write($buffer, 0, $read)
+                    $done += $read
+                    if ($ShowProgress -and $timer.ElapsedMilliseconds -ge $nextDraw) {
+                        Write-DownloadProgress $done $total $timer.Elapsed
+                        $nextDraw = $timer.ElapsedMilliseconds + 250
+                    }
+                }
+            }
+            finally {
+                $out.Dispose()
+                $in.Dispose()
+                if ($ShowProgress) { Write-Host ("`r" + ' ' * (Get-UiWidth) + "`r") -NoNewline }
+            }
+        }
+        finally { $client.Dispose() }
+    }
 
     # Latest GitHub/Codeberg release asset, checked against "<asset>.sha256sum" when the release has one.
     function Get-ReleaseAsset($ApiUrl, $Pattern) {
@@ -464,6 +519,7 @@
     $picked = @($keys | Where-Object { $picked -contains $_ })  # catalog order, no duplicates
 
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    $ShowProgress = Test-RichConsole  # no redrawn lines in logs or redirected output
     $noun = if ($picked.Count -eq 1) { 'app' } else { 'apps' }
     Write-BoxHeader -Title '  WINSTALLERS' -Right "$($picked.Count) $noun" -Width (Get-UiWidth)
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
@@ -493,7 +549,7 @@
             else {
                 Write-Status "Downloading $($info.Url)"
                 # .part: an aborted download is never mistaken for a finished one.
-                Invoke-WebRequest $info.Url -OutFile "$out.part" -UseBasicParsing
+                Save-Download $info.Url "$out.part"
                 if ($info.Hash) {
                     $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
                     if ((Get-FileHash -LiteralPath "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
@@ -508,7 +564,8 @@
             }
         }
         catch {
-            Write-Status $_.Exception.Message 'FAIL'
+            # Base exception: .NET method errors arrive wrapped in "Exception calling ... with 0 argument(s)".
+            Write-Status $_.Exception.GetBaseException().Message 'FAIL'
             $status = 'FAIL'
         }
         $results += [pscustomobject]@{ Title = $app.Title; Status = $status; Size = $size; Duration = $timer.Elapsed }
