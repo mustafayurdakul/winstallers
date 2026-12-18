@@ -427,12 +427,12 @@
     # Afterburner folder on its NLUUG mirror. Guru3D publishes no checksums, so there is none to check.
     function Get-AfterburnerBeta {
         $dir = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
-        # Listings may show "[Guru3D]" or the URL-encoded "%5BGuru3D%5D"; both work as a link.
-        $best = [regex]::Matches((Invoke-WebRequest $dir -UseBasicParsing).Content,
-            '(?:\[|%5B)Guru3D(?:\]|%5D)-(MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.zip)') |
+        # Decode first: Apache links the files as "%5bGuru3D%5d-..." and cuts the visible names short.
+        $listing = [Uri]::UnescapeDataString((Invoke-WebRequest $dir -UseBasicParsing).Content)
+        $best = [regex]::Matches($listing, '(?i)\[Guru3D\]-(MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.zip)') |
             Sort-Object { [int]$_.Groups[2].Value } | Select-Object -Last 1
         if (-not $best) { throw "no beta found in $dir" }
-        @{ Url = $dir + $best.Value; Name = $best.Groups[1].Value }
+        @{ Url = $dir + [Uri]::EscapeDataString($best.Value); Name = $best.Groups[1].Value }
     }
 
     #endregion Download sources
