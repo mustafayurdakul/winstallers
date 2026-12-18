@@ -1,9 +1,11 @@
 # winstallers: downloads the latest Windows installers for the apps you pick.
 #
 #   irm https://mustafayurdakul.github.io/winstallers | iex
-#       opens the menu: Up/Down move, Space select, A all, N none, Enter review and start, Esc/Q quit
+#       opens the menu: Up/Down move, Space select, A all, N none, I install, Enter review and start, Esc/Q quit
 #   & ([scriptblock]::Create((irm https://mustafayurdakul.github.io/winstallers))) -Apps rustdesk,vlc
 #       no menu; -Apps all for everything, -Dest C:\path to change the folder
+#   add -Install (or press I in the menu) to also install each app silently after its download;
+#       needs PowerShell run as Administrator. LibreWolf Portable is a zip and is not installed.
 #   powershell -ExecutionPolicy Bypass -File .\winstallers.ps1 -Apps rustdesk,vlc
 #       same, from a local copy
 #
@@ -11,11 +13,11 @@
 #   .netx8 .netx9 .netx10, vcredist10 vcredist12 vcredist13 vcredist15 (32-bit) and
 #   vcredistx10 vcredistx12 vcredistx13 vcredistx15 (64-bit).
 # Files go to your Downloads folder unless you pass -Dest.
-# Exit code 1 when a download failed (not with irm | iex, where exit would close the window).
+# Exit code 1 when a download or install failed (not with irm | iex, where exit would close the window).
 
 # Runs inside a script block so "irm | iex" leaves no functions or preference changes in your session.
 & {
-    param([string[]]$Apps, [string]$Dest = "$env:USERPROFILE\Downloads")
+    param([string[]]$Apps, [string]$Dest = "$env:USERPROFILE\Downloads", [switch]$Install)
 
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'  # PS 5.1 progress bar slows downloads a lot; Save-Download draws its own
@@ -173,7 +175,7 @@
         Write-TuiLine -Width $Width -Segment @((Format-Segment $desc 'Gray'))
         Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
 
-        $help = @(($g.Up + $g.Down), 'Move', 'Space', 'Select', 'A', 'All', 'N', 'None', 'Enter', 'Start', 'Esc', 'Quit')
+        $help = @(($g.Up + $g.Down), 'Move', 'Space', 'Select', 'A', 'All', 'N', 'None', 'I', 'Install', 'Enter', 'Start', 'Esc', 'Quit')
         $separator = if ($Width -ge 64) { '  ' } else { ' ' }
         $segments = New-Object System.Collections.Generic.List[hashtable]
         $segments.Add((Format-Segment '  '))
@@ -187,6 +189,7 @@
         # Bottom line: a message if there is one, otherwise the -Apps name of the highlighted app.
         $count = @($State.Keys | Where-Object { $State.Selected[$_] }).Count
         $right = "$count of $($State.Keys.Count) selected  "
+        if ($Options.Install) { $right = "Install: on   $right" }
         $left = if ($State.Message) { '  ' + $State.Message } else { "  -Apps name: $current" }
         $leftColor = if ($State.Message) { 'Yellow' } else { 'DarkGray' }
         $maxLeft = $Width - $right.Length - 1
@@ -212,6 +215,10 @@
         Write-Host ''
         Write-Host '  Save to: ' -NoNewline -ForegroundColor Gray
         Write-Host $Dest -ForegroundColor Cyan
+        if ($Options.Install) {
+            Write-Host '  Then:    ' -NoNewline -ForegroundColor Gray
+            Write-Host 'install each app silently' -ForegroundColor Yellow
+        }
         Write-Host ''
         Write-Host '  Press ' -NoNewline -ForegroundColor Gray
         Write-Host 'Y' -NoNewline -ForegroundColor Green
@@ -252,6 +259,10 @@
                     'Spacebar'  { $current = $keys[$state.Cursor]; $state.Selected[$current] = -not $state.Selected[$current] }
                     'A'         { foreach ($key in $keys) { $state.Selected[$key] = $true } }
                     'N'         { foreach ($key in $keys) { $state.Selected[$key] = $false } }
+                    'I' {
+                        if (Test-IsAdmin) { $Options.Install = -not $Options.Install }
+                        else { $state.Message = 'Install needs PowerShell run as Administrator.' }
+                    }
                     'Enter' {
                         $chosen = @($keys | Where-Object { $state.Selected[$_] })
                         if ($chosen.Count -eq 0) {
@@ -291,9 +302,13 @@
         }
         Write-Host ''
         $answer = Read-Host '  Pick numbers or names, comma separated, or "all"'
-        $answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object {
+        $picked = $answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object {
             if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $keys.Count) { $keys[[int]$_ - 1] } else { $_ }
         }
+        if ($picked -and -not $Options.Install -and (Test-IsAdmin) -and "$(Read-Host '  Also install them silently? (y/N)')" -match '^[Yy]') {
+            $Options.Install = $true
+        }
+        $picked
     }
 
     function Write-StepHeader([int]$Index, [int]$Total, [string]$Title) {
@@ -431,26 +446,57 @@
 
     #endregion Download sources
 
+    #region Install
+
+    function Test-IsAdmin {
+        $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+        return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    }
+
+    # Runs an installer silently, waits for it, and returns how it went; .msi files go through msiexec.
+    function Install-App([string]$Path, [string]$Switches) {
+        $file, $arguments = if ($Path -like '*.msi') { 'msiexec.exe', "/i `"$Path`" /qn /norestart" } else { $Path, $Switches }
+        $startInfo = New-Object Diagnostics.ProcessStartInfo $file, $arguments
+        $startInfo.UseShellExecute = $false
+        # Waits for the installer only. Start-Process -Wait also waits for apps it launches, like Tailscale's tray app.
+        $process = [Diagnostics.Process]::Start($startInfo)
+        $process.WaitForExit()
+        switch ($process.ExitCode) {
+            0       { 'installed' }
+            3010    { 'installed, restart needed' }
+            1641    { 'installed, restart needed' }
+            1638    { 'already installed' }  # this or a newer version is already there
+            default { throw "installer exit code $_" }
+        }
+    }
+
+    #endregion Install
+
     #region App catalog
 
     # Order here is the order apps are shown and downloaded in.
     # Source as a script block: looks up the latest version; the file keeps its versioned name and is skipped if already there.
     # Source as a plain URL: vendor's fixed "latest" link; saved as <name>-setup.exe and downloaded again on every run.
+    # Silent: the installer's switches for -Install (.msi files need none: msiexec /qn is used).
     $Mozilla = 'https://download.mozilla.org/?os=win64&lang=en-US&product='
     $MsOld = 'https://download.microsoft.com/download/1/'
     $Catalog = [ordered]@{
         '7zip'          = @{ Group = 'Apps'; Title = '7-Zip'
             Description = 'File archiver. 64-bit installer from the official GitHub release.'
-            Source = { Get-ReleaseAsset 'https://api.github.com/repos/ip7z/7zip/releases/latest' '^7z\d+-x64\.exe$' } }
+            Source = { Get-ReleaseAsset 'https://api.github.com/repos/ip7z/7zip/releases/latest' '^7z\d+-x64\.exe$' }
+            Silent = '/S' }
         'dockerdesktop' = @{ Group = 'Apps'; Title = 'Docker Desktop'
             Description = 'Runs Linux containers on Windows. Large download.'
-            Source = 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe' }
+            Source = 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe'
+            Silent = 'install --quiet --accept-license' }
         'firefox'       = @{ Group = 'Apps'; Title = 'Firefox'
             Description = 'Mozilla Firefox, 64-bit, English (US).'
-            Source = "${Mozilla}firefox-latest-ssl" }
+            Source = "${Mozilla}firefox-latest-ssl"
+            Silent = '/S' }
         'firefox-esr'   = @{ Group = 'Apps'; Title = 'Firefox ESR'
             Description = 'Firefox Extended Support Release, 64-bit, English (US).'
-            Source = "${Mozilla}firefox-esr-latest-ssl" }
+            Source = "${Mozilla}firefox-esr-latest-ssl"
+            Silent = '/S' }
         'librewolf'     = @{ Group = 'Apps'; Title = 'LibreWolf Portable'
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
@@ -459,46 +505,60 @@
             Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.msi$' } }
         'steam'         = @{ Group = 'Apps'; Title = 'Steam'
             Description = 'Valve game store and launcher. Small setup that downloads the rest.'
-            Source = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe' }
+            Source = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe'
+            Silent = '/S' }
         'tailscale'     = @{ Group = 'Apps'; Title = 'Tailscale'
             Description = 'WireGuard-based private network (VPN).'
-            Source = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' }
+            Source = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'
+            Silent = '/install /quiet /norestart' }
         'vlc'           = @{ Group = 'Apps'; Title = 'VLC media player'
             Description = 'Plays almost any video or audio file. 64-bit, checked with SHA256.'
-            Source = { Get-Vlc } }
+            Source = { Get-Vlc }
+            Silent = '/S' }
         '.netx8'        = @{ Group = 'Runtimes'; Title = '.NET 8 Desktop Runtime (x64)'; Tags = 'eol'
             Description = 'Checked with SHA512. Out of support since 2026-11-10.'
-            Source = { Get-DotNet '8.0' } }
+            Source = { Get-DotNet '8.0' }
+            Silent = '/install /quiet /norestart' }
         '.netx9'        = @{ Group = 'Runtimes'; Title = '.NET 9 Desktop Runtime (x64)'; Tags = 'eol'
             Description = 'Checked with SHA512. Out of support since 2026-11-10.'
-            Source = { Get-DotNet '9.0' } }
+            Source = { Get-DotNet '9.0' }
+            Silent = '/install /quiet /norestart' }
         '.netx10'       = @{ Group = 'Runtimes'; Title = '.NET 10 Desktop Runtime (x64)'
             Description = 'Long-term support release. Checked with SHA512.'
-            Source = { Get-DotNet '10.0' } }
+            Source = { Get-DotNet '10.0' }
+            Silent = '/install /quiet /norestart' }
         'vcredist10'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2010 (x86)'; Tags = 'eol'
             Description = 'Visual C++ 2010 SP1 runtime for older apps. Out of support since 2020.'
-            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe" }
+            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe"
+            Silent = '/q /norestart' }
         'vcredistx10'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2010 (x64)'; Tags = 'eol'
             Description = 'Visual C++ 2010 SP1 runtime for older apps. Out of support since 2020.'
-            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe" }
+            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe"
+            Silent = '/q /norestart' }
         'vcredist12'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2012 (x86)'; Tags = 'eol'
             Description = 'Visual C++ 2012 Update 4 runtime for older apps. Unsupported since 2023.'
-            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe" }
+            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe"
+            Silent = '/install /quiet /norestart' }
         'vcredistx12'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2012 (x64)'; Tags = 'eol'
             Description = 'Visual C++ 2012 Update 4 runtime for older apps. Unsupported since 2023.'
-            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe" }
+            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe"
+            Silent = '/install /quiet /norestart' }
         'vcredist13'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2013 (x86)'; Tags = 'eol'
             Description = 'Visual C++ 2013 Update 5 runtime for older apps. Unsupported since 2024.'
-            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912113/5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe' }
+            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912113/5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe'
+            Silent = '/install /quiet /norestart' }
         'vcredistx13'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2013 (x64)'; Tags = 'eol'
             Description = 'Visual C++ 2013 Update 5 runtime for older apps. Unsupported since 2024.'
-            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe' }
+            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe'
+            Silent = '/install /quiet /norestart' }
         'vcredist15'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2015-2026 (x86)'
             Description = 'Visual C++ v14 runtime for apps built with Visual Studio 2015 to 2026.'
-            Source = 'https://aka.ms/vc14/vc_redist.x86.exe' }
+            Source = 'https://aka.ms/vc14/vc_redist.x86.exe'
+            Silent = '/install /quiet /norestart' }
         'vcredistx15'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2015-2026 (x64)'
             Description = 'Visual C++ v14 runtime for apps built with Visual Studio 2015 to 2026.'
-            Source = 'https://aka.ms/vc14/vc_redist.x64.exe' }
+            Source = 'https://aka.ms/vc14/vc_redist.x64.exe'
+            Silent = '/install /quiet /norestart' }
     }
 
     #endregion App catalog
@@ -508,6 +568,7 @@
     $keys = @($Catalog.Keys)
     $Apps = @($Apps -split '[,\s]+' | Where-Object { $_ })  # -File passes "a,b" as one string; "a, b" works too
     $interactive = $Apps.Count -eq 0
+    $Options = @{ Install = [bool]$Install }  # the menu can turn Install on or off
     if ($interactive) {
         $Apps = @(if (Test-RichConsole) { Show-AppMenu } else { Show-AppMenuBasic })
         if ($Apps.Count -eq 0) { Write-Host '  Cancelled. Nothing was downloaded.'; return }
@@ -522,11 +583,15 @@
     }
     if ($bad.Count -or -not $picked.Count) { throw "Unknown or no app: '$($bad -join ', ')'. Valid: all, $($keys -join ', ')" }
     $picked = @($keys | Where-Object { $picked -contains $_ })  # catalog order, no duplicates
+    if ($Options.Install -and -not (Test-IsAdmin)) {
+        throw 'Install needs PowerShell run as Administrator: right-click PowerShell, "Run as administrator", then run this again.'
+    }
 
     # Full path: .NET file calls resolve relative paths against the process folder, not PowerShell's location.
     $Dest = (New-Item -ItemType Directory -Force -Path $Dest).FullName
     $ShowProgress = Test-RichConsole  # no redrawn lines in logs or redirected output
     $noun = if ($picked.Count -eq 1) { 'app' } else { 'apps' }
+    if ($Options.Install) { $noun += ' + install' }
     Write-BoxHeader -Title '  WINSTALLERS' -Right "$($picked.Count) $noun" -Width (Get-UiWidth)
     $stopwatch = [Diagnostics.Stopwatch]::StartNew()
 
@@ -537,6 +602,7 @@
         Write-StepHeader -Index ($i + 1) -Total $picked.Count -Title $app.Title
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $status = 'OK'
+        $title = $app.Title
         $size = [long]0
         $out = $null
         try {
@@ -568,6 +634,15 @@
                 $size = (Get-Item -LiteralPath $out).Length
                 Write-Status "Saved $out" 'OK'
             }
+            if ($Options.Install -and -not $app.Silent -and $out -notlike '*.msi') {
+                Write-Status 'Portable, nothing to install.' 'SKIP'
+            }
+            elseif ($Options.Install) {
+                Write-Status 'Installing silently...'
+                $note = Install-App $out $app.Silent
+                Write-Status "Installer finished: $note." 'OK'
+                $title += " ($note)"
+            }
         }
         catch {
             # Base exception: .NET method errors arrive wrapped in "Exception calling ... with 0 argument(s)".
@@ -578,13 +653,13 @@
             # A failed, mismatched or Ctrl+C-stopped download leaves no half file; after a success it is already renamed.
             if ($out) { Remove-Item -LiteralPath "$out.part" -ErrorAction SilentlyContinue }
         }
-        $results += [pscustomobject]@{ Title = $app.Title; Status = $status; Size = $size; Duration = $timer.Elapsed }
+        $results += [pscustomobject]@{ Title = $title; Status = $status; Size = $size; Duration = $timer.Elapsed }
     }
 
     Write-RunSummary -Results $results -Elapsed $stopwatch.Elapsed
     Write-Host "  Saved to: $Dest" -ForegroundColor DarkGray
 
-    # Exit code 1 when a download failed. Not with irm | iex: there, exit would close the PowerShell window.
+    # Exit code 1 when a download or install failed. Not with irm | iex: there, exit would close the PowerShell window.
     if (@($results | Where-Object Status -eq 'FAIL').Count -and $PSCommandPath) { exit 1 }
 
     #endregion Main
