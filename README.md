@@ -30,7 +30,7 @@ Files go to your Downloads folder; add `-Dest C:\path` to change it. Works in Wi
 | `dockerdesktop` | Docker Desktop | desktop.docker.com | |
 | `firefox` `firefox-esr` | Firefox, Firefox ESR (win64, en-US) | download.mozilla.org | |
 | `librewolf` | LibreWolf Portable x64 (zip) | Codeberg `librewolf/bsys6` | SHA256 |
-| `msiafterburner` | MSI Afterburner, newest beta (zip with setup) | Guru3D's Afterburner folder on ftp.nluug.nl | |
+| `msiafterburner` | MSI Afterburner, newest beta (zip or rar with setup) | Guru3D's Afterburner folders on ftp.nluug.nl | |
 | `rustdesk` | RustDesk x64 | GitHub `rustdesk/rustdesk` | |
 | `steam` | Steam | cdn.akamai.steamstatic.com | |
 | `tailscale` | Tailscale | pkgs.tailscale.com | |

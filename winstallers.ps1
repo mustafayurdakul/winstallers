@@ -424,15 +424,20 @@
     }
 
     # MSI Afterburner has no API: take the beta with the highest build number from Guru3D's
-    # Afterburner folder on its NLUUG mirror. Guru3D publishes no checksums, so there is none to check.
+    # Afterburner folders on its NLUUG mirror. Guru3D publishes no checksums, so there is none to check.
+    # shortcut: newer betas sit in beta/ as .rar per Guru3D forum links, not seen first-hand; check the listing if this breaks.
     function Get-AfterburnerBeta {
-        $dir = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
-        # Decode first: Apache links the files as "%5bGuru3D%5d-..." and cuts the visible names short.
-        $listing = [Uri]::UnescapeDataString((Invoke-WebRequest $dir -UseBasicParsing).Content)
-        $best = [regex]::Matches($listing, '(?i)\[Guru3D\]-(MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.zip)') |
-            Sort-Object { [int]$_.Groups[2].Value } | Select-Object -Last 1
-        if (-not $best) { throw "no beta found in $dir" }
-        @{ Url = $dir + [Uri]::EscapeDataString($best.Value); Name = $best.Groups[1].Value }
+        $base = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
+        $found = foreach ($dir in $base, "${base}beta/") {
+            # Decode first: Apache links the files as "%5bGuru3D%5d-..." and cuts the visible names short.
+            try { $listing = [Uri]::UnescapeDataString((Invoke-WebRequest $dir -UseBasicParsing).Content) } catch { continue }
+            foreach ($m in [regex]::Matches($listing, '(?i)[^"/<>\s]*MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.(?:zip|rar|7z)')) {
+                [pscustomobject]@{ Url = $dir + [Uri]::EscapeDataString($m.Value); File = $m.Value; Build = [int]$m.Groups[1].Value }
+            }
+        }
+        $best = $found | Sort-Object Build | Select-Object -Last 1
+        if (-not $best) { throw "no beta found in $base or its beta/ folder" }
+        @{ Url = $best.Url; Name = $best.File -replace '^\[[^\]]*\]-', '' }
     }
 
     #endregion Download sources
@@ -461,7 +466,7 @@
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
         'msiafterburner' = @{ Group = 'Apps'; Title = 'MSI Afterburner'; Tags = 'beta'
-            Description = 'GPU overclocking and monitoring. Newest beta from Guru3D (zip with setup).'
+            Description = 'GPU tuning and monitoring. Newest beta from Guru3D (zip/rar with setup).'
             Source = { Get-AfterburnerBeta } }
         'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
             Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
