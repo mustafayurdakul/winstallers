@@ -344,20 +344,25 @@
 
     function Write-DownloadProgress([long]$Done, $Total, [TimeSpan]$Elapsed) {
         # One line, redrawn in place: [ 42%] ########------------ 120.50 MB / 287.30 MB  12.30 MB/s
+        # Cut to the window width: a wrapped line would add a new line on every redraw.
         $speed = (Format-Size ($Done / [math]::Max(0.001, $Elapsed.TotalSeconds))) + '/s'
-        Write-Host "`r   " -NoNewline
         if ($Total) {
             $fill = [int][math]::Floor($Done * 20 / $Total)
-            Write-Host ('[{0,3}%]' -f [int][math]::Floor($Done * 100 / $Total)) -NoNewline -ForegroundColor Cyan
-            Write-Host (' ' + $Glyph.Full * $fill) -NoNewline -ForegroundColor Cyan
-            Write-Host ($Glyph.Shade * (20 - $fill)) -NoNewline -ForegroundColor DarkGray
-            $text = ' {0} / {1}  {2}' -f (Format-Size $Done), (Format-Size $Total), $speed
+            $segments = @(
+                (Format-Segment ('   [{0,3}%] ' -f [int][math]::Floor($Done * 100 / $Total)) 'Cyan')
+                (Format-Segment ($Glyph.Full * $fill) 'Cyan')
+                (Format-Segment ($Glyph.Shade * (20 - $fill)) 'DarkGray')
+                (Format-Segment (' {0} / {1}  {2}' -f (Format-Size $Done), (Format-Size $Total), $speed))
+            )
         }
         else {
-            Write-Host '[....]' -NoNewline -ForegroundColor Cyan
-            $text = ' {0}  {1}' -f (Format-Size $Done), $speed
+            $segments = @(
+                (Format-Segment '   [....]' 'Cyan')
+                (Format-Segment (' {0}  {1}' -f (Format-Size $Done), $speed))
+            )
         }
-        Write-Host $text.PadRight(40) -NoNewline -ForegroundColor Gray
+        Write-Host "`r" -NoNewline
+        Write-TuiLine -Width (Get-UiWidth) -NoNewline -Segment $segments
     }
 
     #endregion Console UI
@@ -501,7 +506,7 @@
     #region Main
 
     $keys = @($Catalog.Keys)
-    $Apps = @($Apps -split ',' | Where-Object { $_ })  # -File passes "a,b" as one string
+    $Apps = @($Apps -split '[,\s]+' | Where-Object { $_ })  # -File passes "a,b" as one string; "a, b" works too
     $interactive = $Apps.Count -eq 0
     if ($interactive) {
         $Apps = @(if (Test-RichConsole) { Show-AppMenu } else { Show-AppMenuBasic })
@@ -518,7 +523,8 @@
     if ($bad.Count -or -not $picked.Count) { throw "Unknown or no app: '$($bad -join ', ')'. Valid: all, $($keys -join ', ')" }
     $picked = @($keys | Where-Object { $picked -contains $_ })  # catalog order, no duplicates
 
-    New-Item -ItemType Directory -Force -Path $Dest | Out-Null
+    # Full path: .NET file calls resolve relative paths against the process folder, not PowerShell's location.
+    $Dest = (New-Item -ItemType Directory -Force -Path $Dest).FullName
     $ShowProgress = Test-RichConsole  # no redrawn lines in logs or redirected output
     $noun = if ($picked.Count -eq 1) { 'app' } else { 'apps' }
     Write-BoxHeader -Title '  WINSTALLERS' -Right "$($picked.Count) $noun" -Width (Get-UiWidth)
@@ -532,6 +538,7 @@
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $status = 'OK'
         $size = [long]0
+        $out = $null
         try {
             $versioned = $app.Source -is [scriptblock]
             if ($versioned) {
@@ -553,7 +560,6 @@
                 if ($info.Hash) {
                     $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
                     if ((Get-FileHash -LiteralPath "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
-                        Remove-Item -LiteralPath "$out.part"
                         throw "$alg mismatch, download deleted."
                     }
                     Write-Status "$alg checksum matches." 'OK'
@@ -567,6 +573,10 @@
             # Base exception: .NET method errors arrive wrapped in "Exception calling ... with 0 argument(s)".
             Write-Status $_.Exception.GetBaseException().Message 'FAIL'
             $status = 'FAIL'
+        }
+        finally {
+            # A failed, mismatched or Ctrl+C-stopped download leaves no half file; after a success it is already renamed.
+            if ($out) { Remove-Item -LiteralPath "$out.part" -ErrorAction SilentlyContinue }
         }
         $results += [pscustomobject]@{ Title = $app.Title; Status = $status; Size = $size; Duration = $timer.Elapsed }
     }

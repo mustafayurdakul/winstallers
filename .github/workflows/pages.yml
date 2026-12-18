@@ -21,6 +21,13 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      # A syntax error would break every user's irm | iex, so it stops the publish.
+      - name: Check the script parses
+        shell: pwsh
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD/winstallers.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Host "::error::$_" }; exit 1 }
       - run: mkdir site && cp winstallers.ps1 site/index.html
       - uses: actions/upload-pages-artifact@v5
         with:
