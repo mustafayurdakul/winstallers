@@ -8,7 +8,8 @@ Downloads the latest Windows installers for common apps, straight from each vend
 irm https://mustafayurdakul.github.io/winstallers | iex
 ```
 
-Shows a menu: type numbers or names, comma separated, or `all`.
+Opens a menu: Up/Down move, Space select, A all, N none, Enter review and start, Esc quit.
+Apps marked `eol` are out of support; download them only for software that still needs them.
 
 Skip the menu:
 

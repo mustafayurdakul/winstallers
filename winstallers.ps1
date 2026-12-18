@@ -1,14 +1,17 @@
 # winstallers: downloads the latest Windows installers for the apps you pick.
 #
 #   irm https://mustafayurdakul.github.io/winstallers | iex
-#       shows a menu
+#       opens the menu: Up/Down move, Space select, A all, N none, Enter review and start, Esc/Q quit
 #   & ([scriptblock]::Create((irm https://mustafayurdakul.github.io/winstallers))) -Apps rustdesk,vlc
 #       no menu; -Apps all for everything, -Dest C:\path to change the folder
 #   powershell -ExecutionPolicy Bypass -File .\winstallers.ps1 -Apps rustdesk,vlc
 #       same, from a local copy
 #
-# Names with "x" (vcredistx15, .netx10) are 64-bit; vcredist10..15 are 32-bit; everything else is 64-bit.
+# Names for -Apps: 7zip dockerdesktop firefox firefox-esr librewolf rustdesk steam tailscale vlc
+#   .netx8 .netx9 .netx10, vcredist10 vcredist12 vcredist13 vcredist15 (32-bit) and
+#   vcredistx10 vcredistx12 vcredistx13 vcredistx15 (64-bit).
 # Files go to your Downloads folder unless you pass -Dest.
+# Exit code 1 when a download failed (not with irm | iex, where exit would close the window).
 
 # Runs inside a script block so "irm | iex" leaves no functions or preference changes in your session.
 & {
@@ -17,6 +20,328 @@
     $ErrorActionPreference = 'Stop'
     $ProgressPreference = 'SilentlyContinue'  # PS 5.1 progress bar slows downloads a lot
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+
+    #region Console UI (same look as Win11Cleanup)
+
+    # Box-drawing and arrow characters are built at runtime so this file stays plain ASCII
+    # (Windows PowerShell 5.1 misreads UTF-8 files without a BOM).
+    $Glyph = @{
+        H       = [string][char]0x2500
+        V       = [string][char]0x2502
+        TL      = [string][char]0x250C
+        TR      = [string][char]0x2510
+        BL      = [string][char]0x2514
+        BR      = [string][char]0x2518
+        LT      = [string][char]0x251C
+        RT      = [string][char]0x2524
+        Up      = [string][char]0x2191
+        Down    = [string][char]0x2193
+        Pointer = [string][char]0x25BA
+    }
+    $TagColor = @{ eol = 'DarkYellow' }
+
+    function Get-StatusStyle([string]$Status) {
+        switch ($Status) {
+            'OK'    { @{ Tag = '[ OK ]'; Color = 'Green' } }
+            'FAIL'  { @{ Tag = '[FAIL]'; Color = 'Red' } }
+            'SKIP'  { @{ Tag = '[SKIP]'; Color = 'DarkGray' } }
+            default { @{ Tag = '      '; Color = 'Gray' } }
+        }
+    }
+
+    function Write-Status([string]$Message, [string]$Level = 'INFO') {
+        $style = Get-StatusStyle $Level
+        Write-Host '   ' -NoNewline
+        Write-Host $style.Tag -NoNewline -ForegroundColor $style.Color
+        if ($Level -eq 'INFO') { Write-Host " $Message" -ForegroundColor Gray } else { Write-Host " $Message" }
+    }
+
+    function Format-Size([long]$Bytes) {
+        if ($Bytes -ge 1GB) { return '{0:N2} GB' -f ($Bytes / 1GB) }
+        if ($Bytes -ge 1MB) { return '{0:N2} MB' -f ($Bytes / 1MB) }
+        if ($Bytes -ge 1KB) { return '{0:N2} KB' -f ($Bytes / 1KB) }
+        return "$Bytes B"
+    }
+
+    function Format-Duration([TimeSpan]$Duration) {
+        return '{0}:{1:00}' -f [int][math]::Floor($Duration.TotalMinutes), $Duration.Seconds
+    }
+
+    function Get-UiWidth {
+        $width = 0
+        try { $width = [Console]::WindowWidth } catch { $width = 0 }
+        if ($width -lt 40) { $width = 80 }
+        return [math]::Min($width - 1, 78)
+    }
+
+    function Test-RichConsole {
+        if ($Host.Name -eq 'Windows PowerShell ISE Host') { return $false }
+        try {
+            if ([Console]::IsInputRedirected -or [Console]::IsOutputRedirected) { return $false }
+            return [Console]::WindowWidth -ge 60
+        }
+        catch { return $false }
+    }
+
+    function Format-Segment([string]$Text, [string]$Fg = 'Gray', [string]$Bg = '') {
+        return @{ Text = $Text; Fg = $Fg; Bg = $Bg }
+    }
+
+    function Write-TuiLine {
+        # Writes colored segments, clipped and padded to $Width so a redraw fully overwrites the line.
+        param([object[]]$Segment = @(), [int]$Width, [string]$PadBg = '', [switch]$NoNewline)
+        $length = 0
+        foreach ($s in $Segment) {
+            if (-not $s.Text) { continue }
+            $remaining = $Width - $length
+            if ($remaining -le 0) { break }
+            $text = if ($s.Text.Length -gt $remaining) { $s.Text.Substring(0, $remaining) } else { $s.Text }
+            $params = @{ Object = $text; NoNewline = $true; ForegroundColor = $s.Fg }
+            if ($s.Bg) { $params.BackgroundColor = $s.Bg }
+            Write-Host @params
+            $length += $text.Length
+        }
+        if ($length -lt $Width) {
+            $params = @{ Object = (' ' * ($Width - $length)); NoNewline = $true }
+            if ($PadBg) { $params.BackgroundColor = $PadBg }
+            Write-Host @params
+        }
+        if (-not $NoNewline) { Write-Host '' }
+    }
+
+    function Write-BoxHeader([string]$Title, [string]$Right = '', [string]$RightColor = 'DarkGray', [int]$Width) {
+        $g = $Glyph
+        $inner = $Width - 2
+        # Drop the right-hand text (then shorten the title) when the window is too narrow.
+        if ($Title.Length + $Right.Length + 3 -gt $inner) { $Right = '' }
+        if ($Title.Length + 3 -gt $inner) { $Title = $Title.Substring(0, $inner - 3) }
+        $gap = [math]::Max(1, $inner - $Title.Length - $Right.Length - 2)
+        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.TL + $g.H * $inner + $g.TR) 'DarkCyan'))
+        Write-TuiLine -Width $Width -Segment @(
+            (Format-Segment $g.V 'DarkCyan')
+            (Format-Segment $Title 'White')
+            (Format-Segment (' ' * $gap))
+            (Format-Segment $Right $RightColor)
+            (Format-Segment '  ')
+            (Format-Segment $g.V 'DarkCyan')
+        )
+        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.BL + $g.H * $inner + $g.BR) 'DarkCyan'))
+    }
+
+    function Write-MenuFrame([hashtable]$State, [int]$Width) {
+        $g = $Glyph
+        Write-BoxHeader -Title '  WINSTALLERS' -Right "Save to: $Dest" -Width $Width
+
+        $group = ''
+        for ($i = 0; $i -lt $State.Keys.Count; $i++) {
+            $key = $State.Keys[$i]
+            $app = $Catalog[$key]
+            if ($app.Group -ne $group) {
+                $group = $app.Group
+                Write-TuiLine -Width $Width -Segment @((Format-Segment ('  ' + $group.ToUpperInvariant()) 'Cyan'))
+            }
+
+            $isCursor = $i -eq $State.Cursor
+            $isOn = [bool]$State.Selected[$key]
+            $bg = if ($isCursor) { 'DarkCyan' } else { '' }
+            $pointer = if ($isCursor) { ' ' + $g.Pointer + ' ' } else { '   ' }
+            $box = if ($isOn) { '[x]' } else { '[ ]' }
+            $boxColor = if ($isOn) { 'Green' } else { 'Gray' }
+            $textColor = if ($isCursor -or $isOn) { 'White' } else { 'Gray' }
+
+            $tags = @($app.Tags | Where-Object { $_ })
+            $tagWidth = 0
+            foreach ($tag in $tags) { $tagWidth += $tag.Length + 2 }
+            $gap = [math]::Max(1, $Width - 7 - $app.Title.Length - $tagWidth)
+
+            $segments = New-Object System.Collections.Generic.List[hashtable]
+            $segments.Add((Format-Segment $pointer 'White' $bg))
+            $segments.Add((Format-Segment $box $boxColor $bg))
+            $segments.Add((Format-Segment (' ' + $app.Title) $textColor $bg))
+            $segments.Add((Format-Segment (' ' * $gap) 'Gray' $bg))
+            foreach ($tag in $tags) { $segments.Add((Format-Segment ($tag + '  ') $TagColor[$tag] $bg)) }
+            Write-TuiLine -Width $Width -Segment $segments.ToArray() -PadBg $bg
+        }
+
+        $current = $State.Keys[$State.Cursor]
+        $desc = '  ' + $Catalog[$current].Description
+        if ($desc.Length -gt $Width) { $desc = $desc.Substring(0, $Width - 3) + '...' }
+        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
+        Write-TuiLine -Width $Width -Segment @((Format-Segment $desc 'Gray'))
+        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
+
+        $help = @(($g.Up + $g.Down), 'Move', 'Space', 'Select', 'A', 'All', 'N', 'None', 'Enter', 'Start', 'Esc', 'Quit')
+        $separator = if ($Width -ge 64) { '  ' } else { ' ' }
+        $segments = New-Object System.Collections.Generic.List[hashtable]
+        $segments.Add((Format-Segment '  '))
+        for ($i = 0; $i -lt $help.Count; $i += 2) {
+            $prefix = if ($i -gt 0) { $separator } else { '' }
+            $segments.Add((Format-Segment ($prefix + $help[$i]) 'White'))
+            $segments.Add((Format-Segment (' ' + $help[$i + 1]) 'DarkGray'))
+        }
+        Write-TuiLine -Width $Width -Segment $segments.ToArray()
+
+        # Bottom line: a message if there is one, otherwise the -Apps name of the highlighted app.
+        $count = @($State.Keys | Where-Object { $State.Selected[$_] }).Count
+        $right = "$count of $($State.Keys.Count) selected  "
+        $left = if ($State.Message) { '  ' + $State.Message } else { "  -Apps name: $current" }
+        $leftColor = if ($State.Message) { 'Yellow' } else { 'DarkGray' }
+        $maxLeft = $Width - $right.Length - 1
+        if ($left.Length -gt $maxLeft) { $left = $left.Substring(0, $maxLeft) }
+        Write-TuiLine -Width $Width -NoNewline -Segment @(
+            (Format-Segment $left $leftColor)
+            (Format-Segment (' ' * ($Width - $left.Length - $right.Length)))
+            (Format-Segment $right 'DarkGray')
+        )
+    }
+
+    function Write-ConfirmScreen([string[]]$Keys, [int]$Width) {
+        Write-BoxHeader -Title '  READY TO START' -Width $Width
+        Write-Host ''
+        Write-Host '  These apps will be downloaded, in this order:' -ForegroundColor Gray
+        Write-Host ''
+        $n = 0
+        foreach ($key in $Keys) {
+            $n++
+            Write-Host ('   {0,2}. ' -f $n) -NoNewline -ForegroundColor DarkGray
+            Write-Host $Catalog[$key].Title -ForegroundColor White
+        }
+        Write-Host ''
+        Write-Host '  Save to: ' -NoNewline -ForegroundColor Gray
+        Write-Host $Dest -ForegroundColor Cyan
+        Write-Host ''
+        Write-Host '  Press ' -NoNewline -ForegroundColor Gray
+        Write-Host 'Y' -NoNewline -ForegroundColor Green
+        Write-Host ' to start, or any other key to go back.' -ForegroundColor Gray
+    }
+
+    function Show-AppMenu {
+        # Full-screen arrow-key menu; returns the chosen keys, or nothing when cancelled.
+        $keys = @($Catalog.Keys)
+        $state = @{ Keys = $keys; Selected = @{}; Cursor = 0; Message = '' }
+
+        # Rows Write-MenuFrame draws: 8 fixed rows, plus one per group header and one per app
+        # (30 today, which fits the default 30-row console window).
+        $groupCount = @($keys | ForEach-Object { $Catalog[$_].Group } | Select-Object -Unique).Count
+        $menuHeight = 8 + $groupCount + $keys.Count
+
+        try { [Console]::CursorVisible = $false } catch { Write-Verbose 'Cannot hide the cursor.' }
+        try {
+            $lastWidth = -1
+            while ($true) {
+                $width = Get-UiWidth
+                $fits = $false
+                try { $fits = [Console]::WindowHeight -ge $menuHeight } catch { $fits = $false }
+                if ($width -ne $lastWidth -or -not $fits) {
+                    Clear-Host
+                    $lastWidth = $width
+                }
+                [Console]::SetCursorPosition(0, 0)
+                Write-MenuFrame -State $state -Width $width
+                $state.Message = ''
+
+                $pressed = [Console]::ReadKey($true)
+                switch ($pressed.Key) {
+                    'UpArrow'   { $state.Cursor = ($state.Cursor + $keys.Count - 1) % $keys.Count }
+                    'DownArrow' { $state.Cursor = ($state.Cursor + 1) % $keys.Count }
+                    'Home'      { $state.Cursor = 0 }
+                    'End'       { $state.Cursor = $keys.Count - 1 }
+                    'Spacebar'  { $current = $keys[$state.Cursor]; $state.Selected[$current] = -not $state.Selected[$current] }
+                    'A'         { foreach ($key in $keys) { $state.Selected[$key] = $true } }
+                    'N'         { foreach ($key in $keys) { $state.Selected[$key] = $false } }
+                    'Enter' {
+                        $chosen = @($keys | Where-Object { $state.Selected[$_] })
+                        if ($chosen.Count -eq 0) {
+                            $state.Message = 'Nothing selected - press Space to select apps.'
+                            break
+                        }
+                        Clear-Host
+                        Write-ConfirmScreen -Keys $chosen -Width $width
+                        $answer = [Console]::ReadKey($true)
+                        Clear-Host
+                        if ($answer.Key -eq [ConsoleKey]::Y) { return $chosen }
+                    }
+                    'Escape' { return }
+                    'Q'      { return }
+                }
+            }
+        }
+        finally {
+            try { [Console]::CursorVisible = $true } catch { Write-Verbose 'Cannot restore the cursor.' }
+        }
+    }
+
+    function Show-AppMenuBasic {
+        # Text menu for hosts without a real console (PowerShell ISE, redirected input, narrow windows).
+        $keys = @($Catalog.Keys)
+        Write-BoxHeader -Title '  WINSTALLERS' -Right "Save to: $Dest" -Width (Get-UiWidth)
+        $group = ''
+        for ($i = 0; $i -lt $keys.Count; $i++) {
+            $app = $Catalog[$keys[$i]]
+            if ($app.Group -ne $group) {
+                $group = $app.Group
+                Write-Host ('  ' + $group.ToUpperInvariant()) -ForegroundColor Cyan
+            }
+            Write-Host ('   {0,2}. ' -f ($i + 1)) -NoNewline -ForegroundColor DarkGray
+            Write-Host $app.Title -NoNewline -ForegroundColor White
+            Write-Host "  ($($keys[$i]))" -ForegroundColor DarkGray
+        }
+        Write-Host ''
+        $answer = Read-Host '  Pick numbers or names, comma separated, or "all"'
+        $answer -split '[,\s]+' | Where-Object { $_ } | ForEach-Object {
+            if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $keys.Count) { $keys[[int]$_ - 1] } else { $_ }
+        }
+    }
+
+    function Write-StepHeader([int]$Index, [int]$Total, [string]$Title) {
+        $g = $Glyph
+        $label = " [$Index/$Total] "
+        $rest = [math]::Max(0, (Get-UiWidth) - 3 - $label.Length - $Title.Length)
+        Write-Host ''
+        Write-Host ($g.H * 2) -NoNewline -ForegroundColor DarkCyan
+        Write-Host $label -NoNewline -ForegroundColor Cyan
+        Write-Host "$Title " -NoNewline -ForegroundColor White
+        Write-Host ($g.H * $rest) -ForegroundColor DarkCyan
+    }
+
+    function Write-RunSummary([object[]]$Results, [TimeSpan]$Elapsed) {
+        $g = $Glyph
+        $inner = (Get-UiWidth) - 2
+        $titleWidth = [math]::Max(10, $inner - 30)
+
+        Write-Host ''
+        Write-Host ($g.TL + $g.H * $inner + $g.TR) -ForegroundColor DarkCyan
+        Write-Host $g.V -NoNewline -ForegroundColor DarkCyan
+        Write-Host '  SUMMARY'.PadRight($inner) -NoNewline -ForegroundColor White
+        Write-Host $g.V -ForegroundColor DarkCyan
+        Write-Host ($g.LT + $g.H * $inner + $g.RT) -ForegroundColor DarkCyan
+
+        $total = [long]0
+        foreach ($result in $Results) {
+            $total += $result.Size
+            $style = Get-StatusStyle $result.Status
+            $title = $result.Title
+            if ($title.Length -gt $titleWidth) { $title = $title.Substring(0, $titleWidth - 3) + '...' }
+            $size = if ($result.Status -eq 'OK') { Format-Size $result.Size } else { '-' }
+            $text = ' {0} {1,11}  {2,5}  ' -f $title.PadRight($titleWidth), $size, (Format-Duration $result.Duration)
+            Write-Host $g.V -NoNewline -ForegroundColor DarkCyan
+            Write-Host '  ' -NoNewline
+            Write-Host $style.Tag -NoNewline -ForegroundColor $style.Color
+            Write-Host $text -NoNewline
+            Write-Host $g.V -ForegroundColor DarkCyan
+        }
+
+        $line = '  Downloaded: {0}   Time: {1}' -f (Format-Size $total), (Format-Duration $Elapsed)
+        Write-Host ($g.LT + $g.H * $inner + $g.RT) -ForegroundColor DarkCyan
+        Write-Host $g.V -NoNewline -ForegroundColor DarkCyan
+        Write-Host $line.PadRight($inner) -NoNewline -ForegroundColor Green
+        Write-Host $g.V -ForegroundColor DarkCyan
+        Write-Host ($g.BL + $g.H * $inner + $g.BR) -ForegroundColor DarkCyan
+    }
+
+    #endregion Console UI
+
+    #region Download sources
 
     # Latest GitHub/Codeberg release asset, checked against "<asset>.sha256sum" when the release has one.
     function Get-ReleaseAsset($ApiUrl, $Pattern) {
@@ -44,74 +369,156 @@
            Hash = ((Invoke-RestMethod "$dir$name.sha256").Trim() -split '\s+')[0] }
     }
 
-    # Script block: looks up the latest version; the file keeps its versioned name and is skipped if already there.
-    # Plain URL: vendor's fixed "latest" link; saved as <app>-setup.exe and downloaded again on every run.
+    #endregion Download sources
+
+    #region App catalog
+
+    # Order here is the order apps are shown and downloaded in.
+    # Source as a script block: looks up the latest version; the file keeps its versioned name and is skipped if already there.
+    # Source as a plain URL: vendor's fixed "latest" link; saved as <name>-setup.exe and downloaded again on every run.
     $Mozilla = 'https://download.mozilla.org/?os=win64&lang=en-US&product='
     $MsOld = 'https://download.microsoft.com/download/1/'
     $Catalog = [ordered]@{
-        '.netx10'       = { Get-DotNet '10.0' }
-        '.netx8'        = { Get-DotNet '8.0' }
-        '.netx9'        = { Get-DotNet '9.0' }
-        '7zip'          = { Get-ReleaseAsset 'https://api.github.com/repos/ip7z/7zip/releases/latest' '^7z\d+-x64\.exe$' }
-        'dockerdesktop' = 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe'
-        'firefox-esr'   = "${Mozilla}firefox-esr-latest-ssl"
-        'firefox'       = "${Mozilla}firefox-latest-ssl"
-        'librewolf'     = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' }
-        'rustdesk'      = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' }
-        'steam'         = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe'
-        'tailscale'     = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe'
-        'vcredist10'    = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe"
-        'vcredist12'    = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe"
-        'vcredist13'    = 'https://download.visualstudio.microsoft.com/download/pr/10912113/5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe'
-        'vcredist15'    = 'https://aka.ms/vc14/vc_redist.x86.exe'
-        'vcredistx10'   = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe"
-        'vcredistx12'   = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe"
-        'vcredistx13'   = 'https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe'
-        'vcredistx15'   = 'https://aka.ms/vc14/vc_redist.x64.exe'
-        'vlc'           = { Get-Vlc }
+        '7zip'          = @{ Group = 'Apps'; Title = '7-Zip'
+            Description = 'File archiver. 64-bit installer from the official GitHub release.'
+            Source = { Get-ReleaseAsset 'https://api.github.com/repos/ip7z/7zip/releases/latest' '^7z\d+-x64\.exe$' } }
+        'dockerdesktop' = @{ Group = 'Apps'; Title = 'Docker Desktop'
+            Description = 'Runs Linux containers on Windows. Large download.'
+            Source = 'https://desktop.docker.com/win/main/amd64/Docker%20Desktop%20Installer.exe' }
+        'firefox'       = @{ Group = 'Apps'; Title = 'Firefox'
+            Description = 'Mozilla Firefox, 64-bit, English (US).'
+            Source = "${Mozilla}firefox-latest-ssl" }
+        'firefox-esr'   = @{ Group = 'Apps'; Title = 'Firefox ESR'
+            Description = 'Firefox Extended Support Release, 64-bit, English (US).'
+            Source = "${Mozilla}firefox-esr-latest-ssl" }
+        'librewolf'     = @{ Group = 'Apps'; Title = 'LibreWolf Portable'
+            Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
+            Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
+        'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
+            Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
+            Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' } }
+        'steam'         = @{ Group = 'Apps'; Title = 'Steam'
+            Description = 'Valve game store and launcher. Small setup that downloads the rest.'
+            Source = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe' }
+        'tailscale'     = @{ Group = 'Apps'; Title = 'Tailscale'
+            Description = 'WireGuard-based private network (VPN).'
+            Source = 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' }
+        'vlc'           = @{ Group = 'Apps'; Title = 'VLC media player'
+            Description = 'Plays almost any video or audio file. 64-bit, checked with SHA256.'
+            Source = { Get-Vlc } }
+        '.netx8'        = @{ Group = 'Runtimes'; Title = '.NET 8 Desktop Runtime (x64)'; Tags = 'eol'
+            Description = 'Checked with SHA512. Out of support since 2026-11-10.'
+            Source = { Get-DotNet '8.0' } }
+        '.netx9'        = @{ Group = 'Runtimes'; Title = '.NET 9 Desktop Runtime (x64)'; Tags = 'eol'
+            Description = 'Checked with SHA512. Out of support since 2026-11-10.'
+            Source = { Get-DotNet '9.0' } }
+        '.netx10'       = @{ Group = 'Runtimes'; Title = '.NET 10 Desktop Runtime (x64)'
+            Description = 'Long-term support release. Checked with SHA512.'
+            Source = { Get-DotNet '10.0' } }
+        'vcredist10'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2010 (x86)'; Tags = 'eol'
+            Description = 'Visual C++ 2010 SP1 runtime for older apps. Out of support since 2020.'
+            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x86.exe" }
+        'vcredistx10'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2010 (x64)'; Tags = 'eol'
+            Description = 'Visual C++ 2010 SP1 runtime for older apps. Out of support since 2020.'
+            Source = "${MsOld}6/5/165255E7-1014-4D0A-B094-B6A430A6BFFC/vcredist_x64.exe" }
+        'vcredist12'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2012 (x86)'; Tags = 'eol'
+            Description = 'Visual C++ 2012 Update 4 runtime for older apps. Unsupported since 2023.'
+            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x86.exe" }
+        'vcredistx12'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2012 (x64)'; Tags = 'eol'
+            Description = 'Visual C++ 2012 Update 4 runtime for older apps. Unsupported since 2023.'
+            Source = "${MsOld}6/B/16B06F60-3B20-4FF2-B699-5E9B7962F9AE/VSU_4/vcredist_x64.exe" }
+        'vcredist13'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2013 (x86)'; Tags = 'eol'
+            Description = 'Visual C++ 2013 Update 5 runtime for older apps. Unsupported since 2024.'
+            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912113/5da66ddebb0ad32ebd4b922fd82e8e25/vcredist_x86.exe' }
+        'vcredistx13'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2013 (x64)'; Tags = 'eol'
+            Description = 'Visual C++ 2013 Update 5 runtime for older apps. Unsupported since 2024.'
+            Source = 'https://download.visualstudio.microsoft.com/download/pr/10912041/cee5d6bca2ddbcd039da727bf4acb48a/vcredist_x64.exe' }
+        'vcredist15'    = @{ Group = 'Runtimes'; Title = 'Visual C++ 2015-2026 (x86)'
+            Description = 'Visual C++ v14 runtime for apps built with Visual Studio 2015 to 2026.'
+            Source = 'https://aka.ms/vc14/vc_redist.x86.exe' }
+        'vcredistx15'   = @{ Group = 'Runtimes'; Title = 'Visual C++ 2015-2026 (x64)'
+            Description = 'Visual C++ v14 runtime for apps built with Visual Studio 2015 to 2026.'
+            Source = 'https://aka.ms/vc14/vc_redist.x64.exe' }
     }
-    $keys = @($Catalog.Keys)
 
-    $Apps = $Apps -split ',' | Where-Object { $_ }  # -File passes "a,b" as one string
-    if (-not $Apps) {
-        for ($i = 0; $i -lt $keys.Count; $i++) { Write-Host ('{0,3}) {1}' -f ($i + 1), $keys[$i]) }
-        $Apps = (Read-Host 'Pick numbers or names, comma separated, or "all"') -split '[,\s]+' | Where-Object { $_ } |
-            ForEach-Object { if ($_ -match '^\d+$' -and [int]$_ -ge 1 -and [int]$_ -le $keys.Count) { $keys[[int]$_ - 1] } else { $_ } }
+    #endregion App catalog
+
+    #region Main
+
+    $keys = @($Catalog.Keys)
+    $Apps = @($Apps -split ',' | Where-Object { $_ })  # -File passes "a,b" as one string
+    $interactive = $Apps.Count -eq 0
+    if ($interactive) {
+        $Apps = @(if (Test-RichConsole) { Show-AppMenu } else { Show-AppMenuBasic })
+        if ($Apps.Count -eq 0) { Write-Host '  Cancelled. Nothing was downloaded.'; return }
     }
-    if ($Apps -contains 'all') { $Apps = $keys }
-    $bad = @($Apps | Where-Object { -not $Catalog.Contains($_) })
-    if ($bad -or -not $Apps) { throw "Unknown or no app: '$($bad -join ', ')'. Valid: all, $($keys -join ', ')" }
+
+    # Ordinal match: on e.g. Turkish Windows, culture-aware case rules do not match "I" with "i".
+    $picked = @()
+    $bad = @()
+    foreach ($name in $Apps) {
+        $match = @($keys | Where-Object { [string]::Equals($_, $name, [StringComparison]::OrdinalIgnoreCase) })
+        if ($name -eq 'all') { $picked += $keys } elseif ($match.Count) { $picked += $match[0] } else { $bad += $name }
+    }
+    if ($bad.Count -or -not $picked.Count) { throw "Unknown or no app: '$($bad -join ', ')'. Valid: all, $($keys -join ', ')" }
+    $picked = @($keys | Where-Object { $picked -contains $_ })  # catalog order, no duplicates
 
     New-Item -ItemType Directory -Force -Path $Dest | Out-Null
-    $failed = @()
-    foreach ($app in $Apps | Select-Object -Unique) {
+    $noun = if ($picked.Count -eq 1) { 'app' } else { 'apps' }
+    Write-BoxHeader -Title '  WINSTALLERS' -Right "$($picked.Count) $noun" -Width (Get-UiWidth)
+    $stopwatch = [Diagnostics.Stopwatch]::StartNew()
+
+    $results = @()
+    for ($i = 0; $i -lt $picked.Count; $i++) {
+        $key = $picked[$i]
+        $app = $Catalog[$key]
+        Write-StepHeader -Index ($i + 1) -Total $picked.Count -Title $app.Title
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        $status = 'OK'
+        $size = [long]0
         try {
-            $entry = $Catalog[$app]
-            if ($entry -is [scriptblock]) {
-                $info = & $entry
+            $versioned = $app.Source -is [scriptblock]
+            if ($versioned) {
+                $info = & $app.Source
                 $out = Join-Path $Dest $info.Name
-                if (Test-Path $out) { Write-Host "${app}: already have $out"; continue }
-            } else {
-                $info = @{ Url = $entry }
-                $out = Join-Path $Dest "$app-setup.exe"
             }
-            Write-Host "${app}: downloading $($info.Url)"
-            Invoke-WebRequest $info.Url -OutFile "$out.part" -UseBasicParsing  # .part: an aborted download is never mistaken for a finished one
-            if ($info.Hash) {
-                $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
-                if ((Get-FileHash "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
-                    Remove-Item "$out.part"
-                    throw "$alg mismatch, download deleted"
+            else {
+                $info = @{ Url = $app.Source }
+                $out = Join-Path $Dest "$key-setup.exe"
+            }
+            if ($versioned -and (Test-Path -LiteralPath $out)) {
+                Write-Status "Already downloaded: $out" 'SKIP'
+                $status = 'SKIP'
+            }
+            else {
+                Write-Status "Downloading $($info.Url)"
+                # .part: an aborted download is never mistaken for a finished one.
+                Invoke-WebRequest $info.Url -OutFile "$out.part" -UseBasicParsing
+                if ($info.Hash) {
+                    $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
+                    if ((Get-FileHash -LiteralPath "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
+                        Remove-Item -LiteralPath "$out.part"
+                        throw "$alg mismatch, download deleted."
+                    }
+                    Write-Status "$alg checksum matches." 'OK'
                 }
-                Write-Host "  $alg OK"
+                Move-Item -LiteralPath "$out.part" -Destination $out -Force
+                $size = (Get-Item -LiteralPath $out).Length
+                Write-Status "Saved $out" 'OK'
             }
-            Move-Item "$out.part" $out -Force
-            Write-Host "  saved $out"
-        } catch {
-            Write-Warning "${app}: $_"
-            $failed += $app
         }
+        catch {
+            Write-Status $_.Exception.Message 'FAIL'
+            $status = 'FAIL'
+        }
+        $results += [pscustomobject]@{ Title = $app.Title; Status = $status; Size = $size; Duration = $timer.Elapsed }
     }
-    # throw, not exit: exit would close the window of someone running this through irm | iex
-    if ($failed) { throw "Failed: $($failed -join ', ')" }
+
+    Write-RunSummary -Results $results -Elapsed $stopwatch.Elapsed
+    Write-Host "  Saved to: $Dest" -ForegroundColor DarkGray
+
+    # Exit code 1 when a download failed. Not with irm | iex: there, exit would close the PowerShell window.
+    if (@($results | Where-Object Status -eq 'FAIL').Count -and $PSCommandPath) { exit 1 }
+
+    #endregion Main
 } @args
