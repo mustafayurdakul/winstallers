@@ -7,7 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\winstallers.ps1 -Apps rustdesk,vlc
 #       same, from a local copy
 #
-# Names for -Apps: 7zip dockerdesktop firefox firefox-esr librewolf msiafterburner rustdesk steam tailscale vlc
+# Names for -Apps: 7zip dockerdesktop firefox firefox-esr librewolf rustdesk steam tailscale vlc
 #   .netx8 .netx9 .netx10, vcredist10 vcredist12 vcredist13 vcredist15 (32-bit) and
 #   vcredistx10 vcredistx12 vcredistx13 vcredistx15 (64-bit).
 # Files go to your Downloads folder unless you pass -Dest.
@@ -41,7 +41,7 @@
         Full    = [string][char]0x2588
         Shade   = [string][char]0x2591
     }
-    $TagColor = @{ eol = 'DarkYellow'; beta = 'Magenta' }
+    $TagColor = @{ eol = 'DarkYellow' }
 
     function Get-StatusStyle([string]$Status) {
         switch ($Status) {
@@ -171,6 +171,7 @@
         if ($desc.Length -gt $Width) { $desc = $desc.Substring(0, $Width - 3) + '...' }
         Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
         Write-TuiLine -Width $Width -Segment @((Format-Segment $desc 'Gray'))
+        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
 
         $help = @(($g.Up + $g.Down), 'Move', 'Space', 'Select', 'A', 'All', 'N', 'None', 'Enter', 'Start', 'Esc', 'Quit')
         $separator = if ($Width -ge 64) { '  ' } else { ' ' }
@@ -222,10 +223,10 @@
         $keys = @($Catalog.Keys)
         $state = @{ Keys = $keys; Selected = @{}; Cursor = 0; Message = '' }
 
-        # Rows Write-MenuFrame draws: 7 fixed rows, plus one per group header and one per app
+        # Rows Write-MenuFrame draws: 8 fixed rows, plus one per group header and one per app
         # (30 today, which fits the default 30-row console window).
         $groupCount = @($keys | ForEach-Object { $Catalog[$_].Group } | Select-Object -Unique).Count
-        $menuHeight = 7 + $groupCount + $keys.Count
+        $menuHeight = 8 + $groupCount + $keys.Count
 
         try { [Console]::CursorVisible = $false } catch { Write-Verbose 'Cannot hide the cursor.' }
         try {
@@ -364,15 +365,13 @@
     #region Download sources
 
     # Streams $Url to $Path; on a real console it shows a progress line while it runs.
-    function Save-Download([string]$Url, [string]$Path, [string]$UserAgent) {
+    function Save-Download([string]$Url, [string]$Path) {
         $client = New-Object Net.Http.HttpClient
         $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan  # like Invoke-WebRequest; large files take minutes
-        $client.DefaultRequestHeaders.UserAgent.ParseAdd($(if ($UserAgent) { $UserAgent } else { 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) winstallers' }))
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 (Windows NT 10.0; Win64; x64) winstallers')
         try {
             $response = $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
             [void]$response.EnsureSuccessStatusCode()
-            # A web page instead of a file means an error or anti-bot page; never save that as an installer.
-            if ("$($response.Content.Headers.ContentType)" -match '^text/html') { throw "got a web page, not a file: $Url" }
             $total = $response.Content.Headers.ContentLength
             $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
             $out = [IO.File]::Create($Path)
@@ -425,28 +424,6 @@
            Hash = ((Invoke-RestMethod "$dir$name.sha256").Trim() -split '\s+')[0] }
     }
 
-    # MSI Afterburner has no API: take the beta with the highest build number from Guru3D's
-    # Afterburner folders on its NLUUG mirror. Guru3D publishes no checksums, so there is none to check.
-    # shortcut: newer betas sit in beta/ as .rar per Guru3D forum links, not seen first-hand; check the listing if this breaks.
-    function Get-AfterburnerBeta {
-        $base = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
-        $seen = @()  # what each folder returned, for the error message
-        $found = foreach ($dir in $base, "${base}beta/") {
-            # Plain user agent: anti-bot pages on mirrors answer "Mozilla/..." agents with a challenge page.
-            try { $page = (Invoke-WebRequest $dir -UseBasicParsing -UserAgent 'winstallers').Content }
-            catch { $seen += "$dir -> $($_.Exception.GetBaseException().Message)"; continue }
-            $seen += "$dir -> '{0}', {1} chars" -f [regex]::Match($page, '(?is)<title>\s*(.*?)\s*</title>').Groups[1].Value, $page.Length
-            # Decode first: Apache links the files as "%5bGuru3D%5d-..." and cuts the visible names short.
-            $listing = [Uri]::UnescapeDataString($page)
-            foreach ($m in [regex]::Matches($listing, '(?i)[^"/<>\s]*MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.(?:zip|rar|7z)')) {
-                [pscustomobject]@{ Url = $dir + [Uri]::EscapeDataString($m.Value); File = $m.Value; Build = [int]$m.Groups[1].Value }
-            }
-        }
-        $best = $found | Sort-Object Build | Select-Object -Last 1
-        if (-not $best) { throw "no beta found. Got: $($seen -join ' | ')" }
-        @{ Url = $best.Url; Name = $best.File -replace '^\[[^\]]*\]-', ''; UserAgent = 'winstallers' }
-    }
-
     #endregion Download sources
 
     #region App catalog
@@ -472,9 +449,6 @@
         'librewolf'     = @{ Group = 'Apps'; Title = 'LibreWolf Portable'
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
-        'msiafterburner' = @{ Group = 'Apps'; Title = 'MSI Afterburner'; Tags = 'beta'
-            Description = 'GPU tuning and monitoring. Newest beta from Guru3D (zip/rar with setup).'
-            Source = { Get-AfterburnerBeta } }
         'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
             Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
             Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' } }
@@ -575,7 +549,7 @@
             else {
                 Write-Status "Downloading $($info.Url)"
                 # .part: an aborted download is never mistaken for a finished one.
-                Save-Download $info.Url "$out.part" $info.UserAgent
+                Save-Download $info.Url "$out.part"
                 if ($info.Hash) {
                     $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
                     if ((Get-FileHash -LiteralPath "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
