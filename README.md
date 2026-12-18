@@ -5,7 +5,7 @@ Downloads the latest Windows installers for common apps, straight from each vend
 ## Run
 
 ```powershell
-irm https://raw.githubusercontent.com/mustafayurdakul/winstallers/main/winstallers.ps1 | iex
+irm https://mustafayurdakul.github.io/winstallers | iex
 ```
 
 Shows a menu: type numbers or names, comma separated, or `all`.
@@ -13,8 +13,10 @@ Shows a menu: type numbers or names, comma separated, or `all`.
 Skip the menu:
 
 ```powershell
-& ([scriptblock]::Create((irm https://raw.githubusercontent.com/mustafayurdakul/winstallers/main/winstallers.ps1))) -Apps rustdesk,vlc
+& ([scriptblock]::Create((irm https://mustafayurdakul.github.io/winstallers))) -Apps rustdesk,vlc
 ```
+
+Same script, straight from the repo: `https://raw.githubusercontent.com/mustafayurdakul/winstallers/main/winstallers.ps1`.
 
 Files go to your Downloads folder; add `-Dest C:\path` to change it. Works in Windows PowerShell 5.1 and PowerShell 7.
 

@@ -1,8 +1,8 @@
 # winstallers: downloads the latest Windows installers for the apps you pick.
 #
-#   irm https://raw.githubusercontent.com/mustafayurdakul/winstallers/main/winstallers.ps1 | iex
+#   irm https://mustafayurdakul.github.io/winstallers | iex
 #       shows a menu
-#   & ([scriptblock]::Create((irm https://raw.githubusercontent.com/mustafayurdakul/winstallers/main/winstallers.ps1))) -Apps rustdesk,vlc
+#   & ([scriptblock]::Create((irm https://mustafayurdakul.github.io/winstallers))) -Apps rustdesk,vlc
 #       no menu; -Apps all for everything, -Dest C:\path to change the folder
 #   powershell -ExecutionPolicy Bypass -File .\winstallers.ps1 -Apps rustdesk,vlc
 #       same, from a local copy
