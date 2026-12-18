@@ -7,7 +7,7 @@
 #   powershell -ExecutionPolicy Bypass -File .\winstallers.ps1 -Apps rustdesk,vlc
 #       same, from a local copy
 #
-# Names for -Apps: 7zip dockerdesktop firefox firefox-esr librewolf rustdesk steam tailscale vlc
+# Names for -Apps: 7zip dockerdesktop firefox firefox-esr librewolf msiafterburner rustdesk steam tailscale vlc
 #   .netx8 .netx9 .netx10, vcredist10 vcredist12 vcredist13 vcredist15 (32-bit) and
 #   vcredistx10 vcredistx12 vcredistx13 vcredistx15 (64-bit).
 # Files go to your Downloads folder unless you pass -Dest.
@@ -171,7 +171,6 @@
         if ($desc.Length -gt $Width) { $desc = $desc.Substring(0, $Width - 3) + '...' }
         Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
         Write-TuiLine -Width $Width -Segment @((Format-Segment $desc 'Gray'))
-        Write-TuiLine -Width $Width -Segment @((Format-Segment ($g.H * $Width) 'DarkGray'))
 
         $help = @(($g.Up + $g.Down), 'Move', 'Space', 'Select', 'A', 'All', 'N', 'None', 'Enter', 'Start', 'Esc', 'Quit')
         $separator = if ($Width -ge 64) { '  ' } else { ' ' }
@@ -223,10 +222,10 @@
         $keys = @($Catalog.Keys)
         $state = @{ Keys = $keys; Selected = @{}; Cursor = 0; Message = '' }
 
-        # Rows Write-MenuFrame draws: 8 fixed rows, plus one per group header and one per app
+        # Rows Write-MenuFrame draws: 7 fixed rows, plus one per group header and one per app
         # (30 today, which fits the default 30-row console window).
         $groupCount = @($keys | ForEach-Object { $Catalog[$_].Group } | Select-Object -Unique).Count
-        $menuHeight = 8 + $groupCount + $keys.Count
+        $menuHeight = 7 + $groupCount + $keys.Count
 
         try { [Console]::CursorVisible = $false } catch { Write-Verbose 'Cannot hide the cursor.' }
         try {
@@ -424,6 +423,20 @@
            Hash = ((Invoke-RestMethod "$dir$name.sha256").Trim() -split '\s+')[0] }
     }
 
+    # No vendor API: take the newest version from the winget community manifests, with their reviewed SHA256.
+    function Get-Winget($Id, $FilePrefix) {
+        $path = 'manifests/{0}/{1}' -f $Id.Substring(0, 1).ToLowerInvariant(), $Id.Replace('.', '/')
+        # Parentheses: piped directly, Invoke-RestMethod passes the JSON array on as one object.
+        $version = ((Invoke-RestMethod "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path") |
+            Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d+(\.\d+)+$' } |
+            Sort-Object { [version]$_.name } | Select-Object -Last 1).name
+        if (-not $version) { throw "no version of $Id found in winget-pkgs" }
+        $yaml = Invoke-RestMethod "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/$path/$version/$Id.installer.yaml"
+        $url = [regex]::Match($yaml, 'InstallerUrl:\s*(\S+)').Groups[1].Value
+        @{ Url = $url; Name = "$FilePrefix-$version" + [IO.Path]::GetExtension($url)
+           Hash = [regex]::Match($yaml, 'InstallerSha256:\s*(\S+)').Groups[1].Value }
+    }
+
     #endregion Download sources
 
     #region App catalog
@@ -449,6 +462,9 @@
         'librewolf'     = @{ Group = 'Apps'; Title = 'LibreWolf Portable'
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
+        'msiafterburner' = @{ Group = 'Apps'; Title = 'MSI Afterburner'
+            Description = 'GPU overclocking and monitoring. Zip with the setup, checked with SHA256.'
+            Source = { Get-Winget 'Guru3D.Afterburner' 'MSIAfterburner' } }
         'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
             Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
             Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' } }
