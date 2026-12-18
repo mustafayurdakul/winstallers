@@ -41,7 +41,7 @@
         Full    = [string][char]0x2588
         Shade   = [string][char]0x2591
     }
-    $TagColor = @{ eol = 'DarkYellow' }
+    $TagColor = @{ eol = 'DarkYellow'; beta = 'Magenta' }
 
     function Get-StatusStyle([string]$Status) {
         switch ($Status) {
@@ -423,18 +423,16 @@
            Hash = ((Invoke-RestMethod "$dir$name.sha256").Trim() -split '\s+')[0] }
     }
 
-    # No vendor API: take the newest version from the winget community manifests, with their reviewed SHA256.
-    function Get-Winget($Id, $FilePrefix) {
-        $path = 'manifests/{0}/{1}' -f $Id.Substring(0, 1).ToLowerInvariant(), $Id.Replace('.', '/')
-        # Parentheses: piped directly, Invoke-RestMethod passes the JSON array on as one object.
-        $version = ((Invoke-RestMethod "https://api.github.com/repos/microsoft/winget-pkgs/contents/$path") |
-            Where-Object { $_.type -eq 'dir' -and $_.name -match '^\d+(\.\d+)+$' } |
-            Sort-Object { [version]$_.name } | Select-Object -Last 1).name
-        if (-not $version) { throw "no version of $Id found in winget-pkgs" }
-        $yaml = Invoke-RestMethod "https://raw.githubusercontent.com/microsoft/winget-pkgs/master/$path/$version/$Id.installer.yaml"
-        $url = [regex]::Match($yaml, 'InstallerUrl:\s*(\S+)').Groups[1].Value
-        @{ Url = $url; Name = "$FilePrefix-$version" + [IO.Path]::GetExtension($url)
-           Hash = [regex]::Match($yaml, 'InstallerSha256:\s*(\S+)').Groups[1].Value }
+    # MSI Afterburner has no API: take the beta with the highest build number from Guru3D's
+    # Afterburner folder on its NLUUG mirror. Guru3D publishes no checksums, so there is none to check.
+    function Get-AfterburnerBeta {
+        $dir = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
+        # Listings may show "[Guru3D]" or the URL-encoded "%5BGuru3D%5D"; both work as a link.
+        $best = [regex]::Matches((Invoke-WebRequest $dir -UseBasicParsing).Content,
+            '(?:\[|%5B)Guru3D(?:\]|%5D)-(MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.zip)') |
+            Sort-Object { [int]$_.Groups[2].Value } | Select-Object -Last 1
+        if (-not $best) { throw "no beta found in $dir" }
+        @{ Url = $dir + $best.Value; Name = $best.Groups[1].Value }
     }
 
     #endregion Download sources
@@ -462,9 +460,9 @@
         'librewolf'     = @{ Group = 'Apps'; Title = 'LibreWolf Portable'
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
-        'msiafterburner' = @{ Group = 'Apps'; Title = 'MSI Afterburner'
-            Description = 'GPU overclocking and monitoring. Zip with the setup, checked with SHA256.'
-            Source = { Get-Winget 'Guru3D.Afterburner' 'MSIAfterburner' } }
+        'msiafterburner' = @{ Group = 'Apps'; Title = 'MSI Afterburner'; Tags = 'beta'
+            Description = 'GPU overclocking and monitoring. Newest beta from Guru3D (zip with setup).'
+            Source = { Get-AfterburnerBeta } }
         'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
             Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
             Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' } }
