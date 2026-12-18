@@ -455,8 +455,8 @@
             Description = 'Privacy-focused Firefox fork. Portable zip, checked with SHA256.'
             Source = { Get-ReleaseAsset 'https://codeberg.org/api/v1/repos/librewolf/bsys6/releases/latest' '-windows-x86_64-portable\.zip$' } }
         'rustdesk'      = @{ Group = 'Apps'; Title = 'RustDesk'
-            Description = 'Open-source remote desktop. 64-bit installer from the GitHub release.'
-            Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.exe$' } }
+            Description = 'Open-source remote desktop. 64-bit MSI installer from the GitHub release.'
+            Source = { Get-ReleaseAsset 'https://api.github.com/repos/rustdesk/rustdesk/releases/latest' '-x86_64\.msi$' } }
         'steam'         = @{ Group = 'Apps'; Title = 'Steam'
             Description = 'Valve game store and launcher. Small setup that downloads the rest.'
             Source = 'https://cdn.akamai.steamstatic.com/client/installer/SteamSetup.exe' }

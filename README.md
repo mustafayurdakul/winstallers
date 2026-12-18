@@ -30,7 +30,7 @@ Files go to your Downloads folder; add `-Dest C:\path` to change it. Works in Wi
 | `dockerdesktop` | Docker Desktop | desktop.docker.com | |
 | `firefox` `firefox-esr` | Firefox, Firefox ESR (win64, en-US) | download.mozilla.org | |
 | `librewolf` | LibreWolf Portable x64 (zip) | Codeberg `librewolf/bsys6` | SHA256 |
-| `rustdesk` | RustDesk x64 | GitHub `rustdesk/rustdesk` | |
+| `rustdesk` | RustDesk x64 MSI installer | GitHub `rustdesk/rustdesk` | |
 | `steam` | Steam | cdn.akamai.steamstatic.com | |
 | `tailscale` | Tailscale | pkgs.tailscale.com | |
 | `vcredist10` `12` `13` `15` | Visual C++ 2010, 2012, 2013, v14 (2015+) x86 | Microsoft | |
