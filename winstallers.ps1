@@ -364,13 +364,15 @@
     #region Download sources
 
     # Streams $Url to $Path; on a real console it shows a progress line while it runs.
-    function Save-Download([string]$Url, [string]$Path) {
+    function Save-Download([string]$Url, [string]$Path, [string]$UserAgent) {
         $client = New-Object Net.Http.HttpClient
         $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan  # like Invoke-WebRequest; large files take minutes
-        $client.DefaultRequestHeaders.UserAgent.ParseAdd('Mozilla/5.0 (Windows NT 10.0; Win64; x64) winstallers')
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd($(if ($UserAgent) { $UserAgent } else { 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) winstallers' }))
         try {
             $response = $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead).GetAwaiter().GetResult()
             [void]$response.EnsureSuccessStatusCode()
+            # A web page instead of a file means an error or anti-bot page; never save that as an installer.
+            if ("$($response.Content.Headers.ContentType)" -match '^text/html') { throw "got a web page, not a file: $Url" }
             $total = $response.Content.Headers.ContentLength
             $in = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
             $out = [IO.File]::Create($Path)
@@ -428,16 +430,21 @@
     # shortcut: newer betas sit in beta/ as .rar per Guru3D forum links, not seen first-hand; check the listing if this breaks.
     function Get-AfterburnerBeta {
         $base = 'https://ftp.nluug.nl/pub/games/PC/guru3d/afterburner/'
+        $seen = @()  # what each folder returned, for the error message
         $found = foreach ($dir in $base, "${base}beta/") {
+            # Plain user agent: anti-bot pages on mirrors answer "Mozilla/..." agents with a challenge page.
+            try { $page = (Invoke-WebRequest $dir -UseBasicParsing -UserAgent 'winstallers').Content }
+            catch { $seen += "$dir -> $($_.Exception.GetBaseException().Message)"; continue }
+            $seen += "$dir -> '{0}', {1} chars" -f [regex]::Match($page, '(?is)<title>\s*(.*?)\s*</title>').Groups[1].Value, $page.Length
             # Decode first: Apache links the files as "%5bGuru3D%5d-..." and cuts the visible names short.
-            try { $listing = [Uri]::UnescapeDataString((Invoke-WebRequest $dir -UseBasicParsing).Content) } catch { continue }
+            $listing = [Uri]::UnescapeDataString($page)
             foreach ($m in [regex]::Matches($listing, '(?i)[^"/<>\s]*MSIAfterburnerSetup\d+Beta\d+Build(\d+)\.(?:zip|rar|7z)')) {
                 [pscustomobject]@{ Url = $dir + [Uri]::EscapeDataString($m.Value); File = $m.Value; Build = [int]$m.Groups[1].Value }
             }
         }
         $best = $found | Sort-Object Build | Select-Object -Last 1
-        if (-not $best) { throw "no beta found in $base or its beta/ folder" }
-        @{ Url = $best.Url; Name = $best.File -replace '^\[[^\]]*\]-', '' }
+        if (-not $best) { throw "no beta found. Got: $($seen -join ' | ')" }
+        @{ Url = $best.Url; Name = $best.File -replace '^\[[^\]]*\]-', ''; UserAgent = 'winstallers' }
     }
 
     #endregion Download sources
@@ -568,7 +575,7 @@
             else {
                 Write-Status "Downloading $($info.Url)"
                 # .part: an aborted download is never mistaken for a finished one.
-                Save-Download $info.Url "$out.part"
+                Save-Download $info.Url "$out.part" $info.UserAgent
                 if ($info.Hash) {
                     $alg = if ($info.Hash.Length -eq 128) { 'SHA512' } else { 'SHA256' }
                     if ((Get-FileHash -LiteralPath "$out.part" -Algorithm $alg).Hash -ne $info.Hash) {
